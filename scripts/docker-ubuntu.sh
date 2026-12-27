@@ -31,8 +31,8 @@ RULE_PREF_FROM=10500
 [ -x "$BB" ] && [ -x "$ROOT/bin/bash" ] || { echo "Missing BusyBox ($BB) or Ubuntu rootfs ($ROOT)" >&2; exit 1; }
 
 detect_uplink_table() {
-    # Prefer active wlan0 if it has a default route in its table, else first active rmnet_data*
-    for iface in wlan0 rmnet_data0 rmnet_data1 rmnet_data2; do
+    # Prefer wired Ethernet (eth0), then wlan0, then cellular (rmnet_data*)
+    for iface in eth0 eth1 wlan0 rmnet_data0 rmnet_data1 rmnet_data2; do
         if ip route show table "$iface" 2>/dev/null | grep -q "^default "; then
             echo "$iface"
             return 0

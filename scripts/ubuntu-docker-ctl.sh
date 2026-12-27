@@ -9,13 +9,16 @@ RULE_PREF_TO=10499
 RULE_PREF_FROM=10500
 
 detect_uplink_table() {
-    # Prefer wlan0, then rmnet_data*, reading numeric table ID from kernel routing table
+    # Priority: wired Ethernet (eth*) > Wi-Fi (wlan0) > cellular (rmnet_data*)
     local tbl=""
-    tbl=$(ip -4 route show table all 2>/dev/null | awk '/^default / && /dev wlan0/ {for(i=1;i<=NF;i++) if($i=="table") {print $(i+1); exit}}')
-    if [[ -z "$tbl" ]]; then
-        tbl=$(ip -4 route show table all 2>/dev/null | awk '/^default / && /dev rmnet_data/ {for(i=1;i<=NF;i++) if($i=="table") {print $(i+1); exit}}')
-    fi
-    echo "${tbl:-main}"
+    for pat in 'dev eth[0-9]+' 'dev wlan0' 'dev rmnet_data'; do
+        tbl=$(ip -4 route show table all 2>/dev/null | awk -v p="$pat" '$0 ~ /^default / && $0 ~ p {for(i=1;i<=NF;i++) if($i=="table") {print $(i+1); exit}}')
+        if [[ -n "$tbl" ]]; then
+            echo "$tbl"
+            return 0
+        fi
+    done
+    echo "main"
 }
 
 fix_route() {
