@@ -1,44 +1,73 @@
-# 四版内核的离线兼容性结果
+# 离线兼容性审计与真机测试结果
 
-**四版均已编译，均未通过启动前检查。** 这些结果只覆盖 ARM64 候选内核和原厂模块的静态对照。没有在手机上安装 KernelSU、运行容器或测试启动。
+本页完整记录 **HMBIRD 移植前**、**HMBIRD 移植后** 以及 **真机实测** 三个阶段的量化结果。所有离线数据均基于 RMX3888 F.35 原厂三组模块目录合计 **1,037 个 `.ko` 文件**（含跨目录重复模块；共 5,621 个独立导入名，其中 2,040 个由模块间提供，3,581 个按内核导出核对 CRC）和 **19 个核心 BTF 结构体**。
 
-| 配置 | 缺少的内核导出 | 已提供但 CRC 不同的符号 | 19 个 BTF 结构中有差异的数量 |
-| --- | ---: | ---: | ---: |
-| control | 16 | 0 | 3 |
-| core | 16 | 0 | 3 |
-| isolation | 16 | 535 | 4 |
-| docker | 16 | 1,228 | 9 |
+---
 
-三组模块目录合计 1,037 个文件，含跨目录的重复模块。5,621 个不同的导入名中，2,040 个由模块提供，另外 3,581 个按内核导出检查。同名符号只计一次。模块间依赖、加载顺序、签名、厂商二进制内部访问和运行稳定性都需要额外验证。初版符号清单解析遗漏了无缩进条目。修正后内存保护回调的导出与 CRC 均匹配，表格反映修正后的结果。
+## 一、HMBIRD 移植前 vs 移植后离线审计对比
 
-## 基础源码差异
+### 1. HMBIRD 移植前（纯 OnePlus SM8650 6.1.141 基线）
 
-control 和 core 都缺少同一组 16 个调度接口，涉及 oplus_bsp_sched_ext 和 oplus_bsp_game_opt。原厂启用了 HMBIRD_SCHED。候选树提供 SLIM_SCHED 等其他分支，尚未找到经验证可替代的对应实现。与原厂相比，task_struct 和 rq 都少了 scx 字段，task_group 少了 scx_deadline_idx。三个结构总大小没有变化。核对结构体大小不足以识别这些问题。
+| 配置 | 缺少的内核导出 | CRC 不同的符号 | 19 个 BTF 结构中有差异数 | 审计结论 |
+| --- | ---: | ---: | ---: | --- |
+| `control` | 16 | 0 | 3 (`task_struct`, `rq`, `task_group`) | BLOCKED |
+| `core` | 16 | 0 | 3 (`task_struct`, `rq`, `task_group`) | BLOCKED |
+| `isolation` | 16 | 535 | 4 (+ `skb_ext`) | BLOCKED |
+| `docker` | 16 | 1,228 | 9 (+ `cfs_rq`, `cgroup`, `css_set`, `net`, `net_device`) | BLOCKED |
 
-core 相比 control 增加了原版 KernelSU、命名空间、BBR 等选项。在所检查的导入符号上未增加版本差异。这只说明 core 是当前更合适的实验起点，仍不可用于手机启动。
+### 2. HMBIRD 移植后（应用 `patches/gt5pro-hmbird-6.1.141.patch`）
 
-## Docker 选项带来的额外差异
+| 配置 | 缺少的内核导出 | CRC 不同的符号 | 19 个 BTF 结构中有差异数 | 审计结论 |
+| --- | ---: | ---: | ---: | --- |
+| `core` | **0** | **0** | **0** | **PASS（离线 0 差异）** |
+| `core-device`（关 `MODULE_SIG_PROTECT`） | **0** | **0** | **0** | **PASS（已真机刷入验证）** |
+| `docker`（94 项全开） | **0** | 1,229 | 8 (`cfs_rq`, `cgroup`, `css_set`, `net`, `net_device`, `rq`, `skb_ext`, `task_group`) | BLOCKED |
 
-isolation 和 core 的功能开关只差 BRIDGE_NETFILTER。启用后，候选树在 skb_ext_id 中增加了一个枚举项，skb_ext 的 chunks 字段从偏移 5 字节变成 6 字节，虽然结构体总大小仍为 8 字节。完整检查新增 535 个符号版本差异。源码见 [skbuff.h](https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8650/blob/ebdd1643cfdbf719fb59c6573ce0abe6e794a5cc/include/linux/skbuff.h)。
+**关键结论**：
+- 应用 HMBIRD 补丁并将 16 个导出加入 KMI 保留清单后，`core` 和 `core-device` 的缺失符号、CRC 失配与 BTF 结构体差异**全部归零**。
+- 在 `docker` 配置中，HMBIRD 16 项已全部导出（15 项 CRC 一致，仅 `task_is_scx` 因参数链依赖的 `cgroup`/`css_set` 布局改变由 `0xb3071c68` 变为 `0x1ae0912a`），`task_struct` 差异消失；但剩余 8 个结构体布局改变和 1,229 项 CRC 失配是由 `docker.fragment` 的破坏性 Kconfig 选项直接引起的，**不能**用于加载原厂闭源模块。
 
-docker 在上述差异之外，还改变了 cgroup、css_set、net、net_device、cfs_rq 等布局。cgroup 控制器会改变按控制器数量分配的数组，IPvlan 带来的 L3 master 支持会增加网络设备字段。不能通过修改版本号或跳过校验解决内存布局问题。
+---
 
-### 独立对象实验
+## 二、为什么 `docker.fragment` 会破坏 KABI？（单变量定位实验）
 
-在 net/core/skbuff.o、net/core/dev.o、net/core/sock.o、kernel/fork.o 和 kernel/sched/core.o 中核对 529 个共同导出的 CRC。各行使用相同的 control 参照，计数可能重叠，不能相加。
+在 `net/core/skbuff.o`、`net/core/dev.o`、`net/core/sock.o`、`kernel/fork.o` 和 `kernel/sched/core.o` 中核对 529 个共同导出的 CRC（相对 `control` 基线，计数可重叠）：
 
-| 试验 | 变化数 |
-| --- | ---: |
-| control 或 isolation 关闭网桥过滤 | 0 |
-| isolation 原样 | 408 |
-| isolation 单独关闭用户、PID、IPC 隔离或高级 TCP 拥塞控制 | 每次 408 |
-| 关闭网桥过滤后增加设备和 PID 控制器 | 415 |
-| 关闭网桥过滤后增加 CFS 带宽控制 | 55 |
-| 关闭网桥过滤后分别增加 nftables、IPVS 或 IPvlan | 每次 407 |
+| 试验配置 | CRC 变化数 | 受影响的核心结构体 |
+| --- | ---: | --- |
+| `control` 或 `core`（关闭 `BRIDGE_NETFILTER`） | **0** | 无 |
+| `isolation`（仅多开 `BRIDGE_NETFILTER`） | 408（整核 535） | `skb_ext`（`chunks` 偏移 5B→6B） |
+| `core` + `CGROUP_DEVICE` + `CGROUP_PIDS` | 415 | `cgroup`、`css_set` |
+| `core` + `CFS_BANDWIDTH` | 55 | `cfs_rq`、`rq`、`task_group` |
+| `core` + `NF_TABLES` / `IP_VS` / `IPVLAN`（单项） | 各 407 | `net`、`net_device` |
 
-## 后续验证
+同时对照 `configs/docker.fragment`（91 个启用项）与 `core-device` 实际 `.config` 发现：**`core-device` 已经原生具备 56 / 91 项 Docker 核心选项（且 0 KABI 冲突）**，包括：
+- 全部命名空间：`PID_NS`、`USER_NS`、`UTS_NS`、`NET_NS`、`IPC_NS`、`POSIX_MQUEUE`
+- 存储与安全：`OVERLAY_FS`、`BLK_DEV_LOOP`、`EXT4_FS` (+ xattr/acl/security)、`SECCOMP` / `SECCOMP_FILTER`、`KEYS`
+- Cgroup v2 与控制器：`CGROUPS`、`CGROUP_BPF`（cgroup v2 设备控制走 eBPF，不强制依赖旧 `CGROUP_DEVICE`）、`MEMCG`、`BLK_CGROUP`、`BLK_DEV_THROTTLING`、`CPUACCT`、`CPUSETS`、`FREEZER`、`CGROUP_SCHED`
+- 容器网络：`VETH`、`DUMMY`、`BRIDGE`、`NF_CONNTRACK`、`NF_NAT`、`IP_NF_IPTABLES`（`FILTER`/`RAW`/`MANGLE`/`NAT`/`MASQUERADE`）、`IP6_NF_IPTABLES`、`XT_MATCH_ADDRTYPE`/`CONNTRACK`/`MARK`、`BBR`、`WIREGUARD`、`TUN`
 
-1. 优先寻找与原厂 HMBIRD 调度分支一致、可审计的源码或同一构建体系配套的模块源码。先让 control 和 core 通过导出、类型及模块检查。
-2. 分别验证桥接过滤、资源控制器、NAT 和高级网络驱动对原厂二进制的影响。需要时重编对应驱动并验证加载链。
-3. 保留模块版本检查、SELinux 和 Android 验证机制。具备恢复条件并获得用户确认后，再开展临时启动和设备功能测试。
-4. 验证 Ubuntu chroot、Docker Engine、Compose、网络和资源限制。单独记录 SysV IPC、IPv6、跨容器隔离和厂商网络管理的限制。
+---
+
+## 三、真机实测结果（RMX3888 F.35）
+
+### 阶段 1：初版 `build-core` 首次 `fastboot boot`（定位出 2 个真机问题）
+- 12 秒出 ADB，成功进入完整 Android（`sys.boot_completed=1`，SELinux `Enforcing`）。
+- 抓到两个实机问题：
+  1. 开启 `CONFIG_MODULE_SIG_PROTECT=y` 时，本机自签密钥与原厂 `/system_dlkm` 模块签名密钥不一致，导致 `rfkill.ko`、`bluetooth.ko`、`nfc.ko` 等 56 个 GKI 模块报 `Permission denied`（`-EACCES`），连带 `cfg80211` 缺 `rfkill_*` 符号使 Wi-Fi 和蓝牙不可用（仅加载 572 个模块）。
+  2. `hmbird_sched_proc_main.c` 与原厂 `oplus_bsp_sched_ext.ko` 重复创建了 5 个 `/proc/hmbird_sched/*` 节点，产生 `already registered` 警告。
+
+### 阶段 2：修复版 `core-device` 再次 `fastboot boot` 与正式刷入 `boot_b` 冷启动
+- 关闭 `CONFIG_MODULE_SIG_PROTECT`（保留 `CONFIG_MODVERSIONS=y`、`CONFIG_MODULE_SIG=y`、`CONFIG_SECURITY_SELINUX=y`），并移除 5 项重复 `/proc` 注册后重新构建，离线审计依然 **0 / 0 / 0**。
+- `fastboot flash boot_b` 后正常冷启动（24 秒进入系统）：
+  - 加载模块数：**627 个**（与原厂 628 仅差已内置的 `kernelsu.ko`），**`modprobe` 失败数：0**。
+  - HMBIRD 重复 `/proc` 警告：**0**。
+  - Wi-Fi（`qca_cld3_kiwi_v2` / `wlan0` 正常连接获取 IPv4+IPv6）、蓝牙、NFC、`rfkill`、相机（`camera`）、显示（`msm_drm`）、`oplus_bsp_sched_ext`、`oplus_bsp_game_opt`、KernelSU 3.3.2、SELinux `Enforcing` **全部正常**。
+
+### 阶段 3：真机 Ubuntu 24.04.5 + Docker Engine 29.9.3 实测
+- `containerd v2.4.3` + `dockerd 29.9.3` 启动成功（`Cgroup Version: 2`、`--iptables=true --ip-masq=true`）。
+- 通过绑定挂载 `/sys/fs/bpf` + 切换 `iptables-legacy` 解决了 Oplus `netd` BPF 规则导致的 `iptables` 链创建报错。
+- 通过为 `172.17.0.0/16` 添加 Android 策略路由规则（回包 `lookup main`、出网 `lookup wlan0`）打通容器 NAT：
+  - Host 网络容器：`ping 223.5.5.5` 成功（36.2 ms，0% 丢包）。
+  - Bridge NAT 容器：自动分配 `172.17.0.2/16`，`ping 223.5.5.5` 成功（26.5 ms）。
+- 确认 Android `/data` 的 `inlinecrypt` F2FS 拒绝原生 `overlay2` upperdir，实测 `--storage-driver=vfs` 直接可用，且 `/dev/fuse` 可用（可安装 `fuse-overlayfs` 提升性能）。

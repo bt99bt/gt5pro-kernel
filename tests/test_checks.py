@@ -10,9 +10,11 @@ class ConfigTests(unittest.TestCase):
     def test_profiles(self):
         for file in (ROOT / "configs").glob("*.fragment"):
             settings = configcheck.parse(file.read_text())
-            for key in ("KSU", "MODVERSIONS", "MODULE_SIG_PROTECT", "SECURITY_SELINUX",
+            for key in ("KSU", "MODVERSIONS", "SECURITY_SELINUX",
                         "PID_NS", "IPC_NS", "POSIX_MQUEUE", "KVM" if file.stem == "docker" else "TUN"):
                 self.assertEqual(settings["CONFIG_" + key], "y")
+            expected_sig_protect = "n" if file.stem == "core-device" else "y"
+            self.assertEqual(settings["CONFIG_MODULE_SIG_PROTECT"], expected_sig_protect)
             self.assertEqual(settings["CONFIG_SYSVIPC"], "n")
 
     def test_duplicate(self):

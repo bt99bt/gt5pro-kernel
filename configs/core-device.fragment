@@ -1,0 +1,28 @@
+# RMX3888 F.35 (android14-6.1.141) real-device bootable profile.
+# Identical to core.fragment except:
+# 1. Enables CONFIG_HMBIRD_SCHED=y (requires scripts/apply-hmbird.sh first).
+# 2. Disables CONFIG_MODULE_SIG_PROTECT so stock signed /system_dlkm GKI modules
+#    (rfkill, bluetooth, nfc, etc.) can load without reflashing /system_dlkm.
+# Keeps CONFIG_MODVERSIONS=y and CONFIG_SECURITY_SELINUX=y intact.
+CONFIG_HMBIRD_SCHED=y
+CONFIG_KSU=y
+# CONFIG_KSU_DEBUG is not set
+CONFIG_NAMESPACES=y
+CONFIG_PID_NS=y
+CONFIG_USER_NS=y
+CONFIG_NET_NS=y
+CONFIG_UTS_NS=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_IPC_NS=y
+# CONFIG_SYSVIPC is not set
+CONFIG_OVERLAY_FS=y
+# CONFIG_BRIDGE_NETFILTER is not set
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_WIREGUARD=y
+CONFIG_TUN=y
+CONFIG_SECURITY_SELINUX=y
+CONFIG_MODVERSIONS=y
+# CONFIG_MODULE_SIG_PROTECT is not set
+CONFIG_ANDROID_KABI_RESERVE=y

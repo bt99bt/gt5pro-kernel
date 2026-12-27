@@ -1,0 +1,1250 @@
+Subject: [EXPERIMENTAL] GT5 Pro HMBIRD scheduler port for 6.1.141
+SPDX-License-Identifier: GPL-2.0-only
+
+Offline comparison only. This is not a bootable package. Keep module
+version checking, the original kernel security settings and the full
+vendor module set. No device commands, firmware or keys are included.
+
+Base: OnePlusOSS/android_kernel_common_oneplus_sm8650 at ebdd1643cfdbf719fb59c6573ce0abe6e794a5cc
+Use the tree prepared by scripts/sources.sh in this repository.
+SCX sources: ferstar/realme_GT5pro-AndroidV-common-source at 392b985b77b1ce7f9082520be71073d5f09243db
+Keep the original copyright notices. The crash record GT5SCX1 is a
+local five-entry switch history, not an OEM dump decoder. No runtime
+equivalence, on-device safety or Docker compatibility is established.
+
+Preparation in a fresh workspace, after scripts/sources.sh. Set LAB to
+the prepared workspace and PATCH to this patch's absolute path. Use an
+unmodified base and a separate build directory for each configuration.
+Replace the git fetch step with a local checkout of the same revision
+if that is already available.
+
+    set -eu
+    export PATH="$LAB/clang/bin:$PATH"
+    export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
+    export HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld
+    export KSU_GIT_VERSION_VALID=1 KSU_GIT_VERSION=2767 LOCALVERSION=
+    cd "$LAB/kernel_platform/common"
+    git clone --no-checkout --filter=blob:none --single-branch --branch scx https://github.com/ferstar/realme_GT5pro-AndroidV-common-source.git "$LAB/donor"
+    donor=392b985b77b1ce7f9082520be71073d5f09243db
+    git -C "$LAB/donor" show "$donor:kernel/sched/ext.c" > kernel/sched/hmbird.c
+    git -C "$LAB/donor" show "$donor:kernel/sched/ext.h" > kernel/sched/hmbird.h
+    git -C "$LAB/donor" show "$donor:include/linux/sched/ext.h" > include/linux/sched/hmbird.h
+    git -C "$LAB/donor" show "$donor:kernel/sched/hmbird_export.c" > kernel/sched/hmbird_export.c
+    git -C "$LAB/donor" show "$donor:kernel/sched/hmbird_sched_proc_main.c" > kernel/sched/hmbird_sched_proc_main.c
+    git -C "$LAB/donor" show "$donor:kernel/sched/slim.h" > kernel/sched/slim.h
+
+    git apply --check "$PATCH" && git apply "$PATCH"
+    awk 'NF == 1 { print $1 }' android/abi_gki_aarch64_gt5pro >> "$LAB/abi.txt"
+    LC_ALL=C sort -u -o "$LAB/abi.txt" "$LAB/abi.txt"
+    export CONFIG_ONLY=1
+    bash "$REPO/scripts/build.sh" "$LAB" "$STOCK_CONFIG_GZ" core
+    scripts/config --file "$LAB/build-core/.config" --enable HMBIRD_SCHED --set-str LOCALVERSION "-android14-11-gt5pro-offline-core"
+    make O="$LAB/build-core" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+    grep -qx CONFIG_HMBIRD_SCHED=y "$LAB/build-core/.config"
+    make O="$LAB/build-core" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j8 Image
+    bash "$REPO/scripts/audit.sh" "$LAB/build-core" "$STOCK_BOOT" "$VENDOR_BOOT" "$VENDOR_DLKM" "$SYSTEM_DLKM"
+
+Before running, set REPO to the absolute project path, STOCK_CONFIG_GZ
+and STOCK_BOOT to local originals and VENDOR_BOOT, VENDOR_DLKM and
+SYSTEM_DLKM to the respective extracted directories with uncompressed
+modules. scripts/build.sh first resolves the base profile and can report
+an absent scheduler at that stage. Require the final configuration check
+above. Replacing core by docker tests a second, incompatible profile.
+The scheduler compiles separately from the product's module packages.
+A successful build cannot establish compatibility with vendor binaries.
+
+--- a/kernel/Kconfig.preempt
++++ b/kernel/Kconfig.preempt
+@@ -133,6 +133,13 @@
+ 	  which is the likely usage by Linux distributions, there should
+ 	  be no measurable impact on performance.
+ 
++config HMBIRD_SCHED
++	bool "Experimental GT5 Pro HMBIRD scheduler (offline tests only)"
++	depends on SMP && FAIR_GROUP_SCHED && ANDROID_KABI_RESERVE
++	depends on ANDROID_VENDOR_HOOKS && !SCHED_CLASS_EXT && !SLIM_SCHED
++	depends on !SCHED_CORE && !CPUMASK_OFFSTACK
++	default n
++
+ config SLIM_SCHED
+ 	bool "slim sched"
+ 	default n
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -186,7 +186,7 @@
+ 	if (p->sched_class == &idle_sched_class)
+ 		return MAX_RT_PRIO + NICE_WIDTH; /* 140 */
+ 
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_SCHED_CLASS_EXT) || defined(CONFIG_HMBIRD_SCHED)
+ 	if (p->sched_class == &ext_sched_class)
+ 		return MAX_RT_PRIO + MAX_NICE + 1; /* 120, squash ext */
+ #endif
+@@ -219,7 +219,7 @@
+ 	if (pa == MAX_RT_PRIO + MAX_NICE)	/* fair */
+ 		return cfs_prio_less(a, b, in_fi);
+ 
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_SCHED_CLASS_EXT) || defined(CONFIG_HMBIRD_SCHED)
+ 	if (pa == MAX_RT_PRIO + MAX_NICE + 1)	/* ext */
+ 		return scx_prio_less(a, b, in_fi);
+ #endif
+@@ -4838,12 +4838,18 @@
+ 		p->sched_reset_on_fork = 0;
+ 	}
+ 
++#ifdef CONFIG_HMBIRD_SCHED
++	ret = scx_pre_fork(p);
++	if (ret)
++		return ret;
++#else
+ 	scx_pre_fork(p);
++#endif
+ 
+ 	if (dl_prio(p->prio)) {
+ 		ret = -EAGAIN;
+ 		goto out_cancel;
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_SCHED_CLASS_EXT) || defined(CONFIG_HMBIRD_SCHED)
+ 	} else if (task_on_scx(p)) {
+ 		p->sched_class = &ext_sched_class;
+ #endif
+@@ -7159,7 +7165,7 @@
+ 		;/* do nothing */
+ 	else if (dl_prio(prio))
+ 		p->sched_class = &dl_sched_class;
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_SCHED_CLASS_EXT) || defined(CONFIG_HMBIRD_SCHED)
+ 	else if (task_on_scx(p))
+ 		p->sched_class = &ext_sched_class;
+ #endif
+@@ -10002,7 +10008,7 @@
+ 	BUG_ON(!sched_class_above(&dl_sched_class, &rt_sched_class));
+ 	BUG_ON(!sched_class_above(&rt_sched_class, &fair_sched_class));
+ 	BUG_ON(!sched_class_above(&fair_sched_class, &idle_sched_class));
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_SCHED_CLASS_EXT) || defined(CONFIG_HMBIRD_SCHED)
+ 	BUG_ON(!sched_class_above(&fair_sched_class, &ext_sched_class));
+ 	BUG_ON(!sched_class_above(&ext_sched_class, &idle_sched_class));
+ #endif
+@@ -10641,6 +10647,12 @@
+ {
+ 	struct task_group *tg = css_tg(css);
+ 	struct task_group *parent = css_tg(css->parent);
++#ifdef CONFIG_HMBIRD_SCHED
++	int ret = scx_tg_online(tg);
++
++	if (ret)
++		return ret;
++#endif
+ 
+ 	if (parent)
+ 		sched_online_group(tg, parent);
+--- a/kernel/sched/build_policy.c
++++ b/kernel/sched/build_policy.c
+@@ -54,6 +54,10 @@
+ #include "cputime.c"
+ #include "deadline.c"
+ 
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#ifdef CONFIG_HMBIRD_SCHED
++# include "hmbird_export.c"
++# include "hmbird.c"
++# include "hmbird_sched_proc_main.c"
++#elif defined(CONFIG_SCHED_CLASS_EXT)
+ # include "ext.c"
+ #endif
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -187,7 +187,7 @@
+ 
+ static inline int normal_policy(int policy)
+ {
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_HMBIRD_SCHED) || defined(CONFIG_SCHED_CLASS_EXT)
+ 	if (policy == SCHED_EXT)
+ 		return true;
+ #endif
+@@ -452,7 +452,11 @@
+ 	ANDROID_VENDOR_DATA_ARRAY(1, 4);
+ #endif
+ 
++#ifdef CONFIG_HMBIRD_SCHED
++	ANDROID_KABI_USE(1, int scx_deadline_idx);
++#else
+ 	ANDROID_KABI_RESERVE(1);
++#endif
+ 	ANDROID_KABI_RESERVE(2);
+ 	ANDROID_KABI_RESERVE(3);
+ 	ANDROID_KABI_RESERVE(4);
+@@ -692,7 +696,7 @@
+ #endif /* CONFIG_FAIR_GROUP_SCHED */
+ };
+ 
+-#ifdef CONFIG_SCHED_CLASS_EXT
++#if defined(CONFIG_SCHED_CLASS_EXT) || defined(CONFIG_HMBIRD_SCHED)
+ /* scx_rq->flags, protected by the rq lock */
+ enum scx_rq_flags {
+ 	SCX_RQ_CAN_STOP_TICK	= 1 << 0,
+@@ -1238,7 +1242,7 @@
+ 	ANDROID_VENDOR_DATA_ARRAY(1, 1);
+ 	ANDROID_OEM_DATA_ARRAY(1, 16);
+ 
+-#ifdef CONFIG_SLIM_SCHED
++#if defined(CONFIG_HMBIRD_SCHED) || defined(CONFIG_SLIM_SCHED)
+ 	ANDROID_KABI_USE(1, struct scx_rq *scx);
+ #else
+ 	ANDROID_KABI_RESERVE(1);
+--- a/kernel/sched/ext.h
++++ b/kernel/sched/ext.h
+@@ -1,3 +1,6 @@
++#ifdef CONFIG_HMBIRD_SCHED
++#include "hmbird.h"
++#else
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /*
+  * BPF extensible scheduler class: Documentation/scheduler/sched-ext.rst
+@@ -255,3 +258,5 @@
+ static inline void scx_group_set_weight(struct task_group *tg, unsigned long cgrp_weight) {}
+ #endif	/* CONFIG_EXT_GROUP_SCHED */
+ #endif	/* CONFIG_CGROUP_SCHED */
++
++#endif /* CONFIG_HMBIRD_SCHED */
+--- a/kernel/sched/vendor_hooks.c
++++ b/kernel/sched/vendor_hooks.c
+@@ -120,3 +120,17 @@
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_prio_restore);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_set_task_comm);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_task_ux_op);
++
++#ifdef CONFIG_HMBIRD_SCHED
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_tick_nohz_idle_stop_tick);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_hmbird_update_load);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_hmbird_init_task);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_hmbird_update_load_enable);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_get_util);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_scx_select_cpu_dfl);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_scx_update_task_scale_time);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_check_preempt_curr_scx);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_task_fits_cpu_scx);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_scx_cpu_exclusive);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_scx_consume_dsq_allowed);
++#endif
+--- a/kernel/time/tick-sched.c
++++ b/kernel/time/tick-sched.c
+@@ -1150,6 +1150,9 @@
+  */
+ void tick_nohz_idle_stop_tick(void)
+ {
++#ifdef CONFIG_HMBIRD_SCHED
++	trace_android_vh_tick_nohz_idle_stop_tick(NULL);
++#endif
+ 	__tick_nohz_idle_stop_tick(this_cpu_ptr(&tick_cpu_sched));
+ }
+ 
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1554,7 +1554,10 @@
+ 	union rv_task_monitor		rv[RV_PER_TASK_MONITORS];
+ #endif
+ 	ANDROID_KABI_USE(1, unsigned int saved_state);
+-#ifdef CONFIG_SLIM_SCHED
++#if defined(CONFIG_HMBIRD_SCHED)
++	ANDROID_KABI_USE(2, struct sched_ext_entity *scx);
++	ANDROID_KABI_RESERVE(3);
++#elif defined(CONFIG_SLIM_SCHED)
+ 	ANDROID_KABI_USE(2, unsigned long sched_prop);
+ 	ANDROID_KABI_USE(3, struct sched_ext_entity *scx);
+ #else
+@@ -1939,7 +1942,54 @@
+ 	return PRIO_TO_NICE((p)->static_prio);
+ }
+ 
+-#ifdef CONFIG_SLIM_SCHED
++#ifdef CONFIG_HMBIRD_SCHED
++#define SCHED_PROP_DEADLINE_MASK (0xFF) /* deadline for ext sched class */
++#define SCHED_PROP_DEADLINE_LEVEL1 (1)  /* 1ms for user-aware audio tasks */
++#define SCHED_PROP_DEADLINE_LEVEL2 (2)  /* 2ms for user-aware touch tasks */
++#define SCHED_PROP_DEADLINE_LEVEL3 (3)  /* 4ms for user aware dispaly tasks */
++#define SCHED_PROP_DEADLINE_LEVEL4 (4)  /* 6ms */
++#define SCHED_PROP_DEADLINE_LEVEL5 (5)  /* 8ms */
++#define SCHED_PROP_DEADLINE_LEVEL6 (6)  /* 16ms */
++#define SCHED_PROP_DEADLINE_LEVEL7 (7)  /* 32ms */
++#define SCHED_PROP_DEADLINE_LEVEL8 (8)  /* 64ms */
++#define SCHED_PROP_DEADLINE_LEVEL9 (9)  /* 128ms */
++#define SCHED_EXT_DSQ_TYPE_PERIOD		(0) /* period dsq of scx */
++#define SCHED_EXT_DSQ_TYPE_NON_PERIOD	(1) /* non period dsq of scx */
++static inline long sched_prop_get_deadline_dsq_id(struct task_struct *p)
++{
++	return (p->scx->sched_prop & SCHED_PROP_DEADLINE_MASK) - 1;
++}
++
++#define SCHED_PROP_TOP_THREAD_SHIFT (8)
++#define SCHED_PROP_TOP_THREAD_MASK  (0xf << SCHED_PROP_TOP_THREAD_SHIFT)
++static inline int sched_prop_get_top_thread_id(struct task_struct *p)
++{
++	return (p->scx->sched_prop & SCHED_PROP_TOP_THREAD_MASK) >> SCHED_PROP_TOP_THREAD_SHIFT;
++}
++
++static inline int sched_set_sched_prop(struct task_struct *p, unsigned long sp)
++{
++	if (NULL == p->scx)
++		return 0;
++
++	p->scx->sched_prop = sp;
++	return 0;
++}
++
++static inline unsigned long sched_get_sched_prop(struct task_struct *p)
++{
++	return p->scx->sched_prop;
++}
++
++/* For why we choose (MAX_RT_PRIO / 2), see sched_set_fifo(). */
++static inline bool reject_change_to_scx(struct task_struct *p, int prio)
++{
++	int sp_dl = p->scx->sched_prop & SCHED_PROP_DEADLINE_MASK;
++
++	return (prio < (MAX_RT_PRIO >> 1)) && (sp_dl < SCHED_PROP_DEADLINE_LEVEL3);
++}
++bool task_is_scx(struct task_struct *p);
++#elif defined(CONFIG_SLIM_SCHED)
+ #define SCHED_PROP_DEADLINE_MASK (0xFF) /* deadline for ext sched class */
+ #define SCHED_PROP_DEADLINE_LEVEL1 (1)  /* 1ms for user-aware audio tasks */
+ #define SCHED_PROP_DEADLINE_LEVEL2 (2)  /* 2ms for user-aware touch tasks */
+--- a/include/linux/sched/ext.h
++++ b/include/linux/sched/ext.h
+@@ -1,3 +1,6 @@
++#ifdef CONFIG_HMBIRD_SCHED
++#include "hmbird.h"
++#else
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /*
+  * BPF extensible scheduler class: Documentation/scheduler/sched-ext.rst
+@@ -645,3 +648,5 @@
+ 
+ #endif	/* CONFIG_SCHED_CLASS_EXT */
+ #endif	/* _LINUX_SCHED_EXT_H */
++
++#endif /* CONFIG_HMBIRD_SCHED */
+--- a/include/trace/hooks/sched.h
++++ b/include/trace/hooks/sched.h
+@@ -478,6 +478,42 @@
+ 	TP_PROTO(struct task_struct *tsk, int op, void *buf),
+ 	TP_ARGS(tsk, op, buf));
+ 
++#ifdef CONFIG_HMBIRD_SCHED
++struct rq_flags;
++DECLARE_HOOK(android_vh_tick_nohz_idle_stop_tick,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_hmbird_update_load,
++	TP_PROTO(struct task_struct *p, struct rq *rq, int event, u64 wallclock),
++	TP_ARGS(p, rq, event, wallclock));
++DECLARE_HOOK(android_vh_hmbird_init_task,
++	TP_PROTO(struct task_struct *p),
++	TP_ARGS(p));
++DECLARE_HOOK(android_vh_hmbird_update_load_enable,
++	TP_PROTO(bool enable),
++	TP_ARGS(enable));
++DECLARE_HOOK(android_vh_get_util,
++	TP_PROTO(int cpu, struct task_struct *p, u64 *util),
++	TP_ARGS(cpu, p, util));
++DECLARE_HOOK(android_vh_scx_select_cpu_dfl,
++	TP_PROTO(struct task_struct *p, s32 *cpu),
++	TP_ARGS(p, cpu));
++DECLARE_HOOK(android_vh_scx_update_task_scale_time,
++	TP_PROTO(struct task_struct *p, u16 *demand_scale),
++	TP_ARGS(p, demand_scale));
++DECLARE_HOOK(android_vh_check_preempt_curr_scx,
++	TP_PROTO(struct rq *rq, struct task_struct *p, int wake_flags, int *check_result),
++	TP_ARGS(rq, p, wake_flags, check_result));
++DECLARE_HOOK(android_vh_task_fits_cpu_scx,
++	TP_PROTO(struct task_struct *p, int cpu, int *fitable),
++	TP_ARGS(p, cpu, fitable));
++DECLARE_HOOK(android_vh_scx_cpu_exclusive,
++	TP_PROTO(int cpu, int *exclusive),
++	TP_ARGS(cpu, exclusive));
++DECLARE_HOOK(android_vh_scx_consume_dsq_allowed,
++	TP_PROTO(struct rq *rq, struct rq_flags *rf, int dsq_type, int *allowed),
++	TP_ARGS(rq, rf, dsq_type, allowed));
++#endif
+ #endif /* _TRACE_HOOK_SCHED_H */
+ /* This part must be outside protection */
+ #include <trace/define_trace.h>
+--- a/kernel/sched/hmbird.c
++++ b/kernel/sched/hmbird.c
+@@ -36,7 +36,7 @@
+ 	return css ? container_of(css, struct task_group, css) : NULL;
+ }
+ 
+-static inline void check_class_changed(struct rq *rq, struct task_struct *p,
++static inline void hmbird_check_class_changed(struct rq *rq, struct task_struct *p,
+                          const struct sched_class *prev_class,
+                          int oldprio)
+ {
+@@ -375,12 +375,15 @@
+ 	buf[idx] = '\0';
+ }
+ 
+-static struct {
++struct scx_iso_masks {
++	cpumask_var_t ex_free;
+ 	cpumask_var_t exclusive;
+ 	cpumask_var_t partial;
+ 	cpumask_var_t big;
+ 	cpumask_var_t little;
+-} iso_masks;
++};
++struct scx_iso_masks iso_masks;
++EXPORT_SYMBOL_GPL(iso_masks);
+ 
+ enum cpu_type
+ {
+@@ -512,6 +515,7 @@
+ 
+ static void init_isolate_cpus(void)
+ {
++	WARN_ON(!zalloc_cpumask_var(&iso_masks.ex_free, GFP_KERNEL));
+ 	WARN_ON(!alloc_cpumask_var(&iso_masks.partial, GFP_KERNEL));
+ 	WARN_ON(!alloc_cpumask_var(&iso_masks.exclusive, GFP_KERNEL));
+ 	WARN_ON(!alloc_cpumask_var(&iso_masks.big, GFP_KERNEL));
+@@ -1646,7 +1650,7 @@
+ 			    int sticky_cpu)
+ {
+ 	struct scx_dispatch_q* d;
+-	WARN_ON_ONCE(!test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags));
++	WARN_ON_ONCE(!test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags));
+ 
+ 	if (is_pcp_rt(p)) {
+ 		/* Enqueue percpu rt task to local directly. */
+@@ -1655,9 +1659,9 @@
+ 			enq_flags |= SCX_ENQ_LOCAL;
+ 	}
+ 
+-	if (test_bit(ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags)) {
++	if (test_bit(__ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags)) {
+ 		enq_flags |= SCX_ENQ_LOCAL;
+-		clear_bit(ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags);
++		clear_bit(__ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags);
+ 	}
+ 	/* rq migration */
+ 	if (sticky_cpu == cpu_of(rq))
+@@ -1715,9 +1719,9 @@
+ static void watchdog_watch_task(struct rq *rq, struct task_struct *p)
+ {
+ 	lockdep_assert_rq_held(rq);
+-	if (test_bit(ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags))
++	if (test_bit(__ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags))
+ 		p->scx->runnable_at = jiffies;
+-	clear_bit(ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags);
++	clear_bit(__ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags);
+ 	list_add_tail(&p->scx->watchdog_node, &rq->scx->watchdog_list);
+ }
+ 
+@@ -1725,7 +1729,7 @@
+ {
+ 	list_del_init(&p->scx->watchdog_node);
+ 	if (reset_timeout)
+-		set_bit(ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags);
++		set_bit(__ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags);
+ }
+ 
+ static void enqueue_task_scx(struct rq *rq, struct task_struct *p, int enq_flags)
+@@ -1746,13 +1750,13 @@
+ 	if (unlikely(enq_flags & ENQUEUE_RESTORE) && task_current(rq, p))
+ 		sticky_cpu = cpu_of(rq);
+ 
+-	if (test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
++	if (test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
+ 		WARN_ON_ONCE(!watchdog_task_watched(p));
+ 		return;
+ 	}
+ 
+ 	watchdog_watch_task(rq, p);
+-	set_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags);
++	set_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags);
+ 	rq->scx->nr_running++;
+ 	add_nr_running(rq, 1);
+ 
+@@ -1807,7 +1811,7 @@
+ {
+ 	struct scx_rq *scx_rq = rq->scx;
+ 
+-	if (!test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
++	if (!test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
+ 		WARN_ON_ONCE(watchdog_task_watched(p));
+ 		return;
+ 	}
+@@ -1818,11 +1822,11 @@
+ 		trace_android_vh_hmbird_update_load(p, rq, PUT_PREV_TASK, rq->clock);
+ 
+ 	if (deq_flags & SCX_DEQ_SLEEP)
+-		set_bit(ffs(SCX_TASK_DEQD_FOR_SLEEP), (unsigned long*)&p->scx->flags);
++		set_bit(__ffs(SCX_TASK_DEQD_FOR_SLEEP), (unsigned long*)&p->scx->flags);
+ 	else
+-		clear_bit(ffs(SCX_TASK_DEQD_FOR_SLEEP), (unsigned long*)&p->scx->flags);
+-
+-	clear_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags);
++		clear_bit(__ffs(SCX_TASK_DEQD_FOR_SLEEP), (unsigned long*)&p->scx->flags);
++
++	clear_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags);
+ 	WARN_ON(!scx_rq->nr_running);
+ 	scx_rq->nr_running--;
+ 	sub_nr_running(rq, 1);
+@@ -2058,7 +2062,7 @@
+ 	}
+ 
+ 	if (prev_on_scx) {
+-		WARN_ON_ONCE(local && test_bit(ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&prev->scx->flags));
++		WARN_ON_ONCE(local && test_bit(__ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&prev->scx->flags));
+ 		update_curr_scx(rq);
+ 
+ 		/*
+@@ -2076,10 +2080,10 @@
+ 		 * %SCX_TASK_BAL_KEEP. Instead, pick_task_scx() will test the
+ 		 * same conditions later and pick @rq->curr accordingly.
+ 		 */
+-		if (test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&prev->scx->flags) &&
++		if (test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&prev->scx->flags) &&
+ 		    prev->scx->slice && !scx_ops_disabling()) {
+ 			if (local)
+-				set_bit(ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&prev->scx->flags);
++				set_bit(__ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&prev->scx->flags);
+ 			return 1;
+ 		}
+ 	}
+@@ -2107,7 +2111,7 @@
+ static void set_next_task_scx(struct rq *rq, struct task_struct *p, bool first)
+ {
+ 	u64 util = 0;
+-	if (test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
++	if (test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
+ 		/*
+ 		 * Core-sched might decide to execute @p before it is
+ 		 * dispatched. Call ops_dequeue() to notify the BPF scheduler.
+@@ -2118,7 +2122,7 @@
+ 
+ 	p->se.exec_start = rq_clock_task(rq);
+ 
+-	if(test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags))
++	if(test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags))
+ 		trace_android_vh_hmbird_update_load(p, rq, PICK_NEXT_TASK, rq->clock);
+ 
+ 	watchdog_unwatch_task(p, true);
+@@ -2148,7 +2152,7 @@
+ 
+ 	update_dispatch_dsq_info(rq, p);
+ 
+-	if(test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags))
++	if(test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags))
+ 		trace_android_vh_hmbird_update_load(p, rq, PUT_PREV_TASK, rq->clock);
+ 
+ 	slim_trace_show_cpu_consume_dsq_idx(smp_processor_id(), 0);
+@@ -2156,8 +2160,8 @@
+ 	 * If we're being called from put_prev_task_balance(), balance_scx() may
+ 	 * have decided that @p should keep running.
+ 	 */
+-	if (test_bit(ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&p->scx->flags)) {
+-		clear_bit(ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&p->scx->flags);
++	if (test_bit(__ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&p->scx->flags)) {
++		clear_bit(__ffs(SCX_TASK_BAL_KEEP), (unsigned long*)&p->scx->flags);
+ 		watchdog_watch_task(rq, p);
+ 		/*
+ 		 * Orig enq_flag is SCX_ENQ_HEAD, when we implement preempt, put
+@@ -2173,7 +2177,7 @@
+ 		return;
+ 	}
+ 
+-	if (test_bit(ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
++	if (test_bit(__ffs(SCX_TASK_QUEUED), (unsigned long*)&p->scx->flags)) {
+ 		watchdog_watch_task(rq, p);
+ 
+ 		if (sched_prop_get_top_thread_id(p)) {
+@@ -2363,12 +2367,12 @@
+ 
+ 	trace_android_vh_scx_select_cpu_dfl(p, &cpu);
+ 	if (cpu >= 0) {
+-		set_bit(ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags);
++		set_bit(__ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags);
+ 		return cpu;
+ 	}
+ 
+ 	if (sched_prop_get_top_thread_id(p)) {
+-		set_bit(ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags);
++		set_bit(__ffs(SCX_TASK_ENQ_LOCAL), (unsigned long*)&p->scx->flags);
+ 		cpu = scx_pick_idle_cpu(iso_masks.big);
+ 		if (cpu >= 0)
+ 			return cpu;
+@@ -2607,34 +2611,34 @@
+ 
+ static int scx_ops_prepare_task(struct task_struct *p, struct task_group *tg)
+ {
+-	WARN_ON_ONCE(test_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags));
++	WARN_ON_ONCE(test_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags));
+ 
+ 	p->scx->disallow = false;
+ 
+ 	trace_android_vh_hmbird_init_task(p);
+ 
+-	set_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags);
+-	set_bit(ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags);
++	set_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags);
++	set_bit(__ffs(SCX_TASK_WATCHDOG_RESET), (unsigned long*)&p->scx->flags);
+ 	return 0;
+ }
+ 
+ static void scx_ops_enable_task(struct task_struct *p)
+ {
+ 	lockdep_assert_rq_held(task_rq(p));
+-	WARN_ON_ONCE(!test_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags));
+-
+-	clear_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags);
+-	set_bit(ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags);
++	WARN_ON_ONCE(!test_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags));
++
++	clear_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags);
++	set_bit(__ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags);
+ }
+ 
+ static void scx_ops_disable_task(struct task_struct *p)
+ {
+ 	lockdep_assert_rq_held(task_rq(p));
+ 
+-	if (test_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags)) {
+-		clear_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags);
+-	} else if (test_bit(ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags)) {
+-		clear_bit(ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags);
++	if (test_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags)) {
++		clear_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags);
++	} else if (test_bit(__ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags)) {
++		clear_bit(__ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags);
+ 	}
+ }
+ 
+@@ -2665,13 +2669,13 @@
+ {
+ 	int ret = 0;
+ 
+-	p->scx = kmalloc(sizeof(struct sched_ext_entity), GFP_KERNEL);
++	p->scx = kzalloc(sizeof(struct sched_ext_entity), GFP_KERNEL);
+ 	if (!p->scx) {
+-		ret = -1;
+-		goto lock;
++		return -ENOMEM;
+ 	}
+ 
+ 	p->scx->dsq              = NULL;
++	INIT_LIST_HEAD(&p->scx->tasks_node);
+ 	INIT_LIST_HEAD(&p->scx->dsq_node.fifo);
+ 	RB_CLEAR_NODE(&p->scx->dsq_node.priq);
+ 	INIT_LIST_HEAD(&p->scx->watchdog_node);
+@@ -2692,7 +2696,6 @@
+ 	 * enable/disable are very cold paths, let's use a percpu_rwsem to
+ 	 * exclude forks.
+ 	 */
+-lock:
+ 	percpu_down_read(&scx_fork_rwsem);
+ 
+ 	return ret;
+@@ -2737,7 +2740,7 @@
+ 
+ void scx_cancel_fork(struct task_struct *p)
+ {
+-	if (scx_enabled())
++	if (p->scx && scx_enabled())
+ 		scx_ops_disable_task(p);
+ 
+ 	if (p->scx) {
+@@ -2750,6 +2753,9 @@
+ void sched_ext_free(struct task_struct *p)
+ {
+ 	unsigned long flags;
++
++	if (!p->scx || p == &init_task)
++		return;
+ 
+ 	spin_lock_irqsave(&scx_tasks_lock, flags);
+ 	list_del_init(&p->scx->tasks_node);
+@@ -2759,8 +2765,8 @@
+ 	 * @p is off scx_tasks and wholly ours. scx_ops_enable()'s PREPPED ->
+ 	 * ENABLED transitions can't race us. Disable ops for @p.
+ 	 */
+-	if (test_bit(ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags) ||
+-		test_bit(ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags)) {
++	if (test_bit(__ffs(SCX_TASK_OPS_PREPPED), (unsigned long*)&p->scx->flags) ||
++		test_bit(__ffs(SCX_TASK_OPS_ENABLED), (unsigned long*)&p->scx->flags)) {
+ 		struct rq_flags rf;
+ 		struct rq *rq;
+ 
+@@ -2922,7 +2928,7 @@
+ }
+ 
+ /*
+- * Used by sched_fork() and __setscheduler_prio() to pick the matching
++ * Used by sched_fork() and hmbird_setscheduler_prio() to pick the matching
+  * sched_class. dl/rt are already handled.
+  */
+ bool task_on_scx(struct task_struct *p)
+@@ -2944,7 +2950,7 @@
+ 	trace_android_vh_hmbird_update_load_enable(enable);
+ }
+ 
+-static void __setscheduler_prio(struct task_struct *p, int prio)
++static void hmbird_setscheduler_prio(struct task_struct *p, int prio)
+ {
+ 	bool on_scx = task_on_scx(p);
+ 
+@@ -2963,6 +2969,54 @@
+ 	p->prio = prio;
+ }
+ 
++/*
++ * GPL-2.0-only. Local switch history for the platform minidump driver.
++ * The driver registers the address and extent. This record format is
++ * independent of OEM crash parsers. It contains only scalar state.
++ */
++struct gt5_scx_record {
++	u64 timestamp_ns;
++	u64 success;
++	u64 final_state;
++	u64 requested_enable;
++};
++
++struct gt5_scx_history {
++	char magic[8];
++	u64 total;
++	struct gt5_scx_record records[5];
++};
++
++static struct gt5_scx_history gt5_history __aligned(64) = {
++	.magic = "GT5SCX1",
++};
++static DEFINE_RAW_SPINLOCK(gt5_history_lock);
++
++void scx_get_md_info(unsigned long *vaddr, unsigned long *size);
++void scx_get_md_info(unsigned long *vaddr, unsigned long *size)
++{
++	if (!vaddr || !size)
++		return;
++	*vaddr = (unsigned long)&gt5_history;
++	*size = sizeof(gt5_history);
++}
++EXPORT_SYMBOL_GPL(scx_get_md_info);
++
++static void gt5_record_switch(enum switch_stat state, bool success, bool enable)
++{
++	unsigned long flags;
++	struct gt5_scx_record *r;
++
++	raw_spin_lock_irqsave(&gt5_history_lock, flags);
++	r = &gt5_history.records[gt5_history.total % ARRAY_SIZE(gt5_history.records)];
++	r->timestamp_ns = ktime_get_mono_fast_ns();
++	r->success = success;
++	r->final_state = state;
++	r->requested_enable = enable;
++	gt5_history.total++;
++	raw_spin_unlock_irqrestore(&gt5_history_lock, flags);
++}
++
+ static void scx_switch_log(enum switch_stat ss, bool finish, bool enable)
+ {
+ 	char *s1 = finish ? "finished" : "failed";
+@@ -2973,6 +3027,8 @@
+ 		scx_debug("<hmbird_sched><switch>: ext %s %s at "
+ 				"jiffies = %lu, clock = %lu\n",
+ 				s2, s1, jiffies, (unsigned long)sched_clock());
++	if (ss == SCX_DISABLED || ss == SCX_ENABLED)
++		gt5_record_switch(ss, finish, enable);
+ 	curr_ss = ss;
+ }
+ 
+@@ -3036,6 +3092,7 @@
+ 	scx_switch_log(SCX_RQ_SWITCH_BEGIN, 0, 0);
+ 	spin_lock_irq(&scx_tasks_lock);
+ 	atomic_set(&__scx_ops_enabled, false);
++	WRITE_ONCE(scx_enable, 0);
+ 	scx_task_iter_init(&sti);
+ 	while ((p = scx_task_iter_next_filtered_locked(&sti))) {
+ 		const struct sched_class *old_class = p->sched_class;
+@@ -3048,11 +3105,11 @@
+ 				   DEQUEUE_NOCLOCK) {
+ 			p->scx->slice = min_t(u64, p->scx->slice, SCX_SLICE_DFL);
+ 
+-			__setscheduler_prio(p, p->prio);
++			hmbird_setscheduler_prio(p, p->prio);
+ 		}
+ 
+ 		if (alive)
+-			check_class_changed(task_rq(p), p, old_class, p->prio);
++			hmbird_check_class_changed(task_rq(p), p, old_class, p->prio);
+ 
+ 		scx_ops_disable_task(p);
+ 	}
+@@ -3117,8 +3174,9 @@
+ 	struct kthread_worker *helper;
+ 
+ 	helper = kthread_create_worker(0, name);
+-	if (helper)
+-		sched_set_fifo(helper->task);
++	if (IS_ERR(helper))
++		return NULL;
++	sched_set_fifo(helper->task);
+ 	return helper;
+ }
+ 
+@@ -3220,6 +3278,7 @@
+ 
+ 	atomic_set(&non_ext_task, false);
+ 	atomic_set(&__scx_ops_enabled, true);
++	WRITE_ONCE(scx_enable, 1);
+ 
+ 	scx_task_iter_init(&sti);
+ 	while ((p = scx_task_iter_next_filtered(&sti))) {
+@@ -3269,10 +3328,10 @@
+ 			SCHED_CHANGE_BLOCK(rq, p, DEQUEUE_SAVE | DEQUEUE_MOVE |
+ 					   DEQUEUE_NOCLOCK) {
+ 				scx_ops_enable_task(p);
+-				__setscheduler_prio(p, p->prio);
++				hmbird_setscheduler_prio(p, p->prio);
+ 			}
+ 
+-			check_class_changed(task_rq(p), p, old_class, p->prio);
++			hmbird_check_class_changed(task_rq(p), p, old_class, p->prio);
+ 		} else {
+ 			scx_ops_disable_task(p);
+ 		}
+@@ -3361,24 +3420,26 @@
+  * MUST load ext module before enable ext scheduler
+  * load track & ext gover implemented in ext module
+  */
+-void ext_ctrl(bool enable)
+-{
+-	static bool prev_state;
+-
+-	if (!atomic_read(&ext_module_loaded)) {
+-		pr_err("hmbird_sched : ext module not loaded, failed to enable ext!\n");
+-		return;
+-	}
+-
+-	if (prev_state == enable)
+-		return;
+-
+-	if (enable)
+-		bpf_scx_reg(NULL);
+-	else
+-		bpf_scx_unreg(NULL);
+-
+-	prev_state = enable;
++static DEFINE_MUTEX(hmbird_switch_mutex);
++
++static int hmbird_set_enabled(bool enable)
++{
++	int ret = 0;
++
++	mutex_lock(&hmbird_switch_mutex);
++	if (enable && !atomic_read(&ext_module_loaded)) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (!!scx_enabled() != enable) {
++		if (enable)
++			ret = bpf_scx_reg(NULL);
++		else
++			bpf_scx_unreg(NULL);
++	}
++out:
++	mutex_unlock(&hmbird_switch_mutex);
++	return ret;
+ }
+ 
+ static void sysrq_handle_sched_ext_reset(int key)
+@@ -3395,6 +3456,9 @@
+ 	.action_msg	= "Disable sched_ext and revert all tasks to CFS",
+ 	.enable_mask	= SYSRQ_ENABLE_RTNICE,
+ };
++
++static struct sched_ext_entity hmbird_boot_task;
++static DEFINE_PER_CPU(struct scx_rq, hmbird_runqueues);
+ 
+ void __init init_sched_ext_class(void)
+ {
+@@ -3421,7 +3485,8 @@
+ 	 * we can't static init init_task's scx struct, init here.
+ 	 * init_task->scx would not use during boot.
+ 	 */
+-	init_task.scx = kmalloc(sizeof(struct sched_ext_entity), GFP_KERNEL);
++	init_task.scx = &hmbird_boot_task;
++	INIT_LIST_HEAD(&init_task.scx->tasks_node);
+ 	if (init_task.scx) {
+ 		INIT_LIST_HEAD(&init_task.scx->dsq_node.fifo);
+ 		INIT_LIST_HEAD(&init_task.scx->watchdog_node);
+@@ -3443,7 +3508,7 @@
+ 		 * exec during boot phase, no need to care about alloc faild.
+ 		 * lifecycle same to rq, no need to free.
+ 		 */
+-		rq->scx = kmalloc(sizeof(struct scx_rq), GFP_KERNEL);
++		rq->scx = per_cpu_ptr(&hmbird_runqueues, cpu);
+ 		if (rq->scx)
+ 			rq->scx->rq = rq;
+ 		else
+--- a/kernel/sched/hmbird.h
++++ b/kernel/sched/hmbird.h
+@@ -9,6 +9,7 @@
+ 
+ #ifndef _EXT_H_
+ #define _EXT_H_
++#define scx_switched_all() scx_enabled()
+ 
+ /*
+  * Tag marking a kernel function as a kfunc. This is meant to minimize the
+@@ -22,7 +23,7 @@
+ #define DEBUG_INFO_SYSTRACE	(1 << 2)
+ 
+ #define debug_enabled()	\
+-	(unlikely(hmbirdcore_debug & DEBUG_INFO_TRACE | DEBUG_INFO_SYSTRACE))
++	(unlikely(hmbirdcore_debug & (DEBUG_INFO_TRACE | DEBUG_INFO_SYSTRACE)))
+ 
+ #define scx_debug(fmt, ...) \
+ 	pr_info("<hmbird_sched><ext>:"fmt, ##__VA_ARGS__);
+@@ -249,7 +250,6 @@
+ 		__scx_update_idle(rq, idle);
+ }
+ 
+-void ext_ctrl(bool enable);
+ 
+ int scx_tg_online(struct task_group *tg);
+ 
+--- a/include/linux/sched/hmbird.h
++++ b/include/linux/sched/hmbird.h
+@@ -226,10 +226,12 @@
+ 	/* cold fields */
+ 	struct list_head	tasks_node;
+ 	struct task_struct	*task;
+-	unsigned long		sched_prop;
++	unsigned long sched_prop;
++	unsigned long top_task_prop;
+ 	struct scx_sched_task_stats sts;
+ 	unsigned long           running_at;
+-	int                     gdsq_idx;
++	int gdsq_idx;
++	int dsq_sync_ux;
+ };
+ 
+ void sched_ext_free(struct task_struct *p);
+--- a/kernel/sched/hmbird_sched_proc_main.c
++++ b/kernel/sched/hmbird_sched_proc_main.c
+@@ -14,7 +14,7 @@
+ #define HMBIRD_SCHED_PROC_DIR "hmbird_sched"
+ #define SLIM_FREQ_GOV_DIR       "slim_freq_gov"
+ #define LOAD_TRACK_DIR          "slim_walt"
+-#define HMBIRD_PROC_PERMISSION  0666
++#define HMBIRD_PROC_PERMISSION  0644
+ 
+ int scx_enable;
+ int partial_enable;
+@@ -22,7 +22,6 @@
+ int cpuctrl_low_ratio = 40;
+ int slim_stats;
+ int hmbirdcore_debug = 0;
+-int slim_for_app;
+ int misfit_ds = 90;
+ unsigned int highres_tick_ctrl;
+ unsigned int highres_tick_ctrl_dbg;
+@@ -44,38 +43,56 @@
+ int heartbeat;
+ int heartbeat_enable;
+ int watchdog_enable;
+-int save_gov;
+ unsigned long long cpu_cluster_masks;
+ 
+ char saved_gov[NR_CPUS][16];
+ 
+ noinline int tracing_mark_write(const char *buf)
+ {
+-    trace_printk(buf);
++    trace_printk("%s", buf);
+     return 0;
+ }
+ 
+-static int set_proc_buf_val(struct file *file, const char __user *buf, size_t count, unsigned long long *val)
+-{
+-    char kbuf[20] = {0}; // 增加缓冲区大小以容纳大数字
+-    int err;
+-
+-    if (count >= sizeof(kbuf)) {
+-        return -EFAULT;
+-    }
+-
+-	if (copy_from_user(kbuf, buf, count)) {
+-		pr_err("hmbird_sched : Failed to copy_from_user\n");
+-		return -EFAULT;
++static ssize_t hmbird_store(struct file *file, const char __user *buf, size_t count)
++{
++	void *target = pde_data(file_inode(file));
++	int err;
++
++	if (!target || !count || count >= 20)
++		return -EINVAL;
++	if (target == &cpu_cluster_masks) {
++		unsigned long long val;
++
++		err = kstrtoull_from_user(buf, count, 0, &val);
++		if (err)
++			return err;
++		WRITE_ONCE(cpu_cluster_masks, val);
++	} else if (target == &highres_tick_ctrl || target == &highres_tick_ctrl_dbg) {
++		unsigned int val;
++
++		err = kstrtouint_from_user(buf, count, 0, &val);
++		if (err)
++			return err;
++		WRITE_ONCE(*(unsigned int *)target, val);
++	} else {
++		int val;
++
++		err = kstrtoint_from_user(buf, count, 0, &val);
++		if (err)
++			return err;
++		if (target == &scx_enable) {
++			if (val != 0 && val != 1)
++				return -EINVAL;
++			err = hmbird_set_enabled(val);
++			if (err)
++				return err;
++			return count;
++		}
++		if (target == &sched_ravg_window_frame_per_sec && val <= 0)
++			return -EINVAL;
++		WRITE_ONCE(*(int *)target, val);
+ 	}
+-
+-    err = kstrtoull(strstrip(kbuf), 0, val);
+-    if (err) {
+-		pr_err("hmbird_sched: Failed to exec kstrtoull\n");
+-        return -EFAULT;
+-    }
+-
+-    return 0;
++	return count;
+ }
+ 
+ /* common ops begin */
+@@ -83,20 +100,15 @@
+ 				   const char __user *buf,
+ 				   size_t count, loff_t *ppos)
+ {
+-	unsigned long long *pval = (unsigned long long *)pde_data(file_inode(file));
+-
+-	if (set_proc_buf_val(file, buf, count, pval))
+-		return -EFAULT;
+-
+-	return count;
++	return hmbird_store(file, buf, count);
+ }
+ 
+ static int hmbird_common_show(struct seq_file *m, void *v)
+ {
+     if (m->private == &cpu_cluster_masks) {
+-        seq_printf(m, "%llu\n", *(unsigned long long *)m->private);
++        seq_printf(m, "%llu\n", READ_ONCE(*(unsigned long long *)m->private));
+     } else {
+-        seq_printf(m, "%d\n", *(int *)m->private);
++        seq_printf(m, "%d\n", READ_ONCE(*(int *)m->private));
+     }
+     return 0;
+ }
+@@ -112,12 +124,7 @@
+ static ssize_t scx_enable_proc_write(struct file *file, const char __user *buf,
+ 								size_t count, loff_t *ppos)
+ {
+-	unsigned long long *pval = (unsigned long long *)pde_data(file_inode(file));
+-
+-	if (set_proc_buf_val(file, buf, count, pval))
+-		return -EFAULT;
+-
+-	return count;
++	return hmbird_store(file, buf, count);
+ }
+ HMBIRD_PROC_OPS(scx_enable, hmbird_common_open, scx_enable_proc_write);
+ /* scx_enable ops end */
+@@ -128,6 +135,7 @@
+ {
+ 	char buf[MAX_STATS_BUF] = {0};
+ 
++	stats_print(buf, sizeof(buf));
+ 	seq_printf(m, "%s\n", buf);
+ 	return 0;
+ }
+@@ -139,65 +147,15 @@
+ HMBIRD_PROC_OPS(hmbird_stats, hmbird_stats_proc_open, NULL);
+ /* hmbird_stats ops end */
+ 
+-/* sched_ravg_window_frame_per_sec ops begin */
+-static ssize_t sched_ravg_window_frame_per_sec_proc_write(struct file *file,
+-			const char __user *buf, size_t count, loff_t *ppos)
+-{
+-	unsigned long long *pval = (unsigned long long *)pde_data(file_inode(file));
+-
+-	if (set_proc_buf_val(file, buf, count, pval))
+-		return -EFAULT;
+-
+-	return count;
+-}
+-HMBIRD_PROC_OPS(sched_ravg_window_frame_per_sec, hmbird_common_open,
+-			sched_ravg_window_frame_per_sec_proc_write);
+-/* sched_ravg_window_frame_per_sec ops end */
+-
+-static ssize_t save_gov_str(struct file *file, const char __user *buf,
+-					size_t count, loff_t *ppos)
+-{
+-	int cpu;
+-	struct cpufreq_policy *policy;
+-
+-	for_each_present_cpu(cpu) {
+-		policy = cpufreq_cpu_get(cpu);
+-		if (cpu != policy->cpu)
+-			continue;
+-	}
+-	return count;
+-}
+-HMBIRD_PROC_OPS(save_gov, hmbird_common_open, save_gov_str);
+-
+ static ssize_t cpu_cluster_proc_write(struct file *file, const char __user *buf,
+ 								size_t count, loff_t *ppos)
+ {
+-    unsigned long long *pval = (unsigned long long *)pde_data(file_inode(file));
+-    return set_proc_buf_val(file, buf, count, pval);
++	return hmbird_store(file, buf, count);
+ }
+ HMBIRD_PROC_OPS(cpu_cluster_masks, hmbird_common_open, cpu_cluster_proc_write);
+ 
+-/* slim_walt_ctrl ops begin */
+-static ssize_t slim_walt_ctrl_write(struct file *file, const char __user *buf,
+-					size_t count, loff_t *ppos)
+-{
+-	unsigned long long *pval = (unsigned long long *)pde_data(file_inode(file));
+-
+-	if (set_proc_buf_val(file, buf, count, pval))
+-		return -EFAULT;
+-
+-	return count;
+-}
+-HMBIRD_PROC_OPS(slim_walt_ctrl, hmbird_common_open,
+-                        slim_walt_ctrl_write);
+-/* slim_walt_ctrl ops end */
+-
+ static int hmbird_proc_init(void)
+ {
+-	struct proc_dir_entry *hmbird_dir;
+-	struct proc_dir_entry *load_track_dir;
+-	struct proc_dir_entry *freq_gov_dir;
+-
+ 	/* mkdir /proc/hmbird_sched */
+ 	hmbird_dir = proc_mkdir(HMBIRD_SCHED_PROC_DIR, NULL);
+ 	if (!hmbird_dir) {
+@@ -246,31 +204,11 @@
+ 					&hmbird_common_proc_ops,
+ 					&misfit_ds);
+ 
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("scx_shadow_tick_enable", HMBIRD_PROC_PERMISSION,
+-					hmbird_dir,
+-					&hmbird_common_proc_ops,
+-					&highres_tick_ctrl);
+-
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("highres_tick_ctrl_dbg", HMBIRD_PROC_PERMISSION,
+-					hmbird_dir,
+-					&hmbird_common_proc_ops,
+-					&highres_tick_ctrl_dbg);
+-
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("cpu7_tl", HMBIRD_PROC_PERMISSION,
+-					hmbird_dir,
+-					&hmbird_common_proc_ops,
+-					&cpu7_tl);
+-
+ 	HMBIRD_CREATE_PROC_ENTRY_DATA("cpu_cluster_masks", HMBIRD_PROC_PERMISSION,
+ 					hmbird_dir,
+ 					&cpu_cluster_masks_proc_ops,
+ 					&cpu_cluster_masks);
+ 
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("save_gov", HMBIRD_PROC_PERMISSION,
+-					hmbird_dir,
+-					&save_gov_proc_ops,
+-					&save_gov);
+-
+ 	HMBIRD_CREATE_PROC_ENTRY_DATA("heartbeat", HMBIRD_PROC_PERMISSION,
+ 					hmbird_dir,
+ 					&hmbird_common_proc_ops,
+@@ -330,53 +268,6 @@
+ 					hmbird_dir,
+ 					&hmbird_stats_proc_ops);
+ 	/* /proc/hmbird_sched--end */
+-
+-	/* mkdir /proc/hmbird_sched/slim_walt */
+-	load_track_dir = proc_mkdir(LOAD_TRACK_DIR, hmbird_dir);
+-	if (!load_track_dir) {
+-		pr_err("Error creating proc directory %s\n", LOAD_TRACK_DIR);
+-		return -ENOMEM;
+-	}
+-
+-	/* /proc/hmbird_sched/slim_walt--begin */
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("slim_walt_ctrl", HMBIRD_PROC_PERMISSION,
+-					load_track_dir,
+-					&slim_walt_ctrl_proc_ops,
+-					&slim_walt_ctrl);
+-
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("slim_walt_dump", HMBIRD_PROC_PERMISSION,
+-					load_track_dir,
+-					&hmbird_common_proc_ops,
+-					&slim_walt_dump);
+-
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("slim_walt_policy", HMBIRD_PROC_PERMISSION,
+-					load_track_dir,
+-					&hmbird_common_proc_ops,
+-					&slim_walt_policy);
+-
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("frame_per_sec", HMBIRD_PROC_PERMISSION,
+-					load_track_dir,
+-					&sched_ravg_window_frame_per_sec_proc_ops,
+-					&sched_ravg_window_frame_per_sec);
+-	/* /proc/hmbird_sched/slim_walt--end */
+-
+-	/* mkdir /proc/hmbird_sched/slim_freq_gov */
+-	freq_gov_dir = proc_mkdir(SLIM_FREQ_GOV_DIR, hmbird_dir);
+-	if (!freq_gov_dir) {
+-		pr_err("Error creating proc directory %s\n", SLIM_FREQ_GOV_DIR);
+-		return -ENOMEM;
+-	}
+-
+-	/* /proc/hmbird_sched/slim_freq_gov--begin */
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("slim_gov_debug", HMBIRD_PROC_PERMISSION,
+-					freq_gov_dir,
+-					&hmbird_common_proc_ops,
+-					&slim_gov_debug);
+-	HMBIRD_CREATE_PROC_ENTRY_DATA("scx_gov_ctrl", HMBIRD_PROC_PERMISSION,
+-					freq_gov_dir,
+-					&hmbird_common_proc_ops,
+-					&scx_gov_ctrl);
+-	/* /proc/hmbird_sched/slim_freq_gov--end */
+ 
+ 	return 0;
+ }
+--- /dev/null
++++ b/android/abi_gki_aarch64_gt5pro
+@@ -0,0 +1,16 @@
++  __scx_ops_enabled
++  __tracepoint_android_vh_check_preempt_curr_scx
++  __tracepoint_android_vh_get_util
++  __tracepoint_android_vh_hmbird_init_task
++  __tracepoint_android_vh_hmbird_update_load
++  __tracepoint_android_vh_hmbird_update_load_enable
++  __tracepoint_android_vh_scx_consume_dsq_allowed
++  __tracepoint_android_vh_scx_cpu_exclusive
++  __tracepoint_android_vh_scx_select_cpu_dfl
++  __tracepoint_android_vh_tick_nohz_idle_stop_tick
++  ext_module_loaded
++  hmbird_dir
++  iso_masks
++  non_ext_task
++  scx_get_md_info
++  task_is_scx
