@@ -4,11 +4,12 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 base=$(realpath "${1:?build directory}")
 cfg=$(realpath "${2:?local stock config.gz}")
-mode=${3:?control, isolation or docker}
+mode=${3:?control, core, isolation or docker}
 case "$mode" in
     control) suffix=control ;;
     docker) suffix=lab ;;
     isolation) suffix=isolation ;;
+    core) suffix=core ;;
     *) echo "Unknown build profile" >&2; exit 2 ;;
 esac
 src="$base/kernel_platform/common"

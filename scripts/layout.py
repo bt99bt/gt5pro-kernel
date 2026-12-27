@@ -8,7 +8,7 @@ from pathlib import Path
 
 HEADER = b"\x9f\xeb\x01\x00\x18\x00\x00\x00"
 DEFAULT = ("task_struct", "sched_entity", "cgroup", "css_set", "cgroup_subsys_state",
-           "nsproxy", "cred", "net", "sk_buff", "net_device", "file", "mm_struct",
+           "nsproxy", "cred", "net", "sk_buff", "skb_ext", "net_device", "file", "mm_struct",
            "pid_namespace", "signal_struct", "files_struct", "rq", "cfs_rq", "task_group")
 
 

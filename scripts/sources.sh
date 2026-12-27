@@ -36,7 +36,7 @@ ln -s ../../KernelSU/kernel drivers/kernelsu
 printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
 test "$(grep -c '^endmenu' drivers/Kconfig)" = 1
 sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-sed -nE 's/^[[:space:]]+([0-9a-zA-Z_]+)[[:space:]]*$/\1/p' \
+sed -nE 's/^[[:space:]]*([0-9a-zA-Z_]+)[[:space:]]*$/\1/p' \
   android/abi_gki_aarch64 android/abi_gki_aarch64_* | LC_ALL=C sort -u > "$dest/abi.txt"
-test -s "$dest/abi.txt"
+grep -qx __tracepoint_android_vh_page_should_be_protected "$dest/abi.txt"
 "$dest/clang/bin/clang" --version
