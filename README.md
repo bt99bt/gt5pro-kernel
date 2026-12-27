@@ -31,7 +31,7 @@
 | 实机驱动模块加载 | **627 / 627 全加载，0 报错**（Wi-Fi `qca_cld3_kiwi_v2`、蓝牙、NFC、`rfkill`、相机、显示、HMBIRD 调度器全部正常） |
 | 安全状态 | SELinux `Enforcing`，原厂 `vbmeta` / `system_dlkm` / `vendor_dlkm` 均未改动 |
 | KernelSU 3.3.2 | **正常**（`CONFIG_KSU=y` 内核内置 GKI 模式；若偏好 LKM 模式，可关闭 `CONFIG_KSU` 并仅修补 `init_boot`） |
-| Ubuntu 24.04 ARM64 + Docker Engine 29.9.3 | **通过**（`containerd v2.4.3` + `dockerd 29.9.3`，cgroup v2，Host 与 Bridge NAT 容器出网均已实测通过） |
+| Ubuntu 24.04 ARM64 + Docker 29.9.3 + SSH | **通过**（KernelSU 开机自启 + OpenSSH 无线登录 + `fuse-overlayfs` + Bridge NAT/Host 容器均已实测通过） |
 
 详细对比数据见 [RESULTS.md](RESULTS.md)、HMBIRD 移植细节见 [docs/HMBIRD.md](docs/HMBIRD.md)、Docker 运行指南见 [docs/DOCKER.md](docs/DOCKER.md)。
 
@@ -50,7 +50,8 @@
 │   ├── core-device.fragment          # ✅ 实机可用配置（HMBIRD + KSU + 容器核心 + 兼容原厂 system_dlkm）
 │   ├── core.fragment                 # 离线对照基线（保留 MODULE_SIG_PROTECT=y）
 │   ├── isolation.fragment            # 单变量对照（仅多开 BRIDGE_NETFILTER=y，用于定位 ABI 破坏）
-│   └── docker.fragment               # 完整桌面 Docker 目标配置（含 8 项 KABI 破坏项，仅离线对比用）
+│   ├── docker.fragment               # 完整桌面 Docker 目标配置（含 8 项 KABI 破坏项，仅离线对比用）
+│   └── docker-daemon.json            # Ubuntu 侧 /etc/docker/daemon.json 模板（fuse-overlayfs + NAT）
 ├── patches/
 │   └── gt5pro-hmbird-6.1.141.patch   # ✅ HMBIRD 6.1.141 移植补丁（含 16 项 KMI 保留清单与 proc 去重）
 ├── scripts/
@@ -64,8 +65,12 @@
 │   ├── layout.py                     # 基于 BTF 对比 19 个关键结构体的大小、位偏移与位域宽度
 │   ├── probe.sh                      # 12 组单变量内核对象对照实验脚本
 │   ├── verify-userspace.sh           # 校验 Ubuntu Base 24.04.5 与 Docker ARM64 官方包签名/哈希
-│   ├── ubuntu.sh                     # 轻量 Ubuntu 24.04 chroot 启动脚本（私有 mount namespace）
-│   ├── docker-ubuntu.sh              # ✅ 手机端 Ubuntu + Docker Engine 一键启停脚本（含 BPF/路由/存储适配）
+│   ├── mount-ubuntu.sh               # Android 侧幂等挂载脚本（私有根挂载 + /sys/fs/bpf + 共享 /run）
+│   ├── ubuntu.sh                     # 进入 Ubuntu 24.04 chroot 入口（与开机后台共享 Docker socket）
+│   ├── 90-gt5pro-ubuntu.sh           # KernelSU /data/adb/service.d/ 开机自启脚本（调起 Ubuntu /etc/rc.local）
+│   ├── ubuntu-docker-ctl.sh          # Ubuntu 内部 Docker 管理命令（docker-ctl，含自动策略路由与 DOCKER_RAMDISK）
+│   ├── ubuntu-rc.local               # Ubuntu 内部 /etc/rc.local 开机服务模板（自启 sshd + docker-ctl）
+│   ├── docker-ubuntu.sh              # 单脚本版启停入口（可选）
 │   └── Start-Ubuntu.cmd              # Windows 端一键通过 ADB 进入手机 Ubuntu 的快捷脚本
 └── tests/
     ├── test_checks.py                # modules.py / configcheck.py / layout.py 单元测试

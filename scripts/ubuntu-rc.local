@@ -1,0 +1,22 @@
+#!/bin/bash
+# Ubuntu boot services (/etc/rc.local inside Ubuntu rootfs).
+# Invoked automatically by KernelSU (/data/adb/service.d/90-gt5pro-ubuntu.sh) after Android boots.
+set -euo pipefail
+
+echo "=== rc.local start: $(date) ==="
+
+# 1. Start OpenSSH Server (if installed)
+if [ -x /usr/sbin/sshd ]; then
+    mkdir -p /run/sshd
+    if ! pgrep -x sshd >/dev/null 2>&1; then
+        /usr/sbin/sshd
+        echo "sshd started"
+    fi
+fi
+
+# 2. Start Docker Engine
+if [ -x /usr/local/bin/docker-ctl ]; then
+    /usr/local/bin/docker-ctl start
+fi
+
+echo "=== rc.local done: $(date) ==="

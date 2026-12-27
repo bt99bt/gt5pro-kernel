@@ -1,6 +1,7 @@
 # Only reviewable build inputs and text should leave the build machine.
 /inputs/
 /out/
+/outputs/
 /cache/
 /work/
 /private/
@@ -21,6 +22,7 @@ __pycache__/
 *.apk
 *.log
 *.json
+!configs/docker-daemon.json
 *.config
 .config*
 Image*

@@ -1,0 +1,10 @@
+{
+  "storage-driver": "fuse-overlayfs",
+  "iptables": true,
+  "ip-masq": true,
+  "ip6tables": false,
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
