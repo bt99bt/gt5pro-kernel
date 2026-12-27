@@ -11,6 +11,8 @@ mount -o remount,bind,suid,dev / 2>/dev/null || true
 # 1. Start OpenSSH Server (if installed)
 if [ -x /usr/sbin/sshd ]; then
     mkdir -p /run/sshd
+    chown root:root /run/sshd
+    chmod 0755 /run/sshd
     if ! pgrep -x sshd >/dev/null 2>&1; then
         /usr/sbin/sshd
         echo "sshd started"

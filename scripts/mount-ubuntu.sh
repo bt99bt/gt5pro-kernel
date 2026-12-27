@@ -32,6 +32,7 @@ is_mounted "$ROOT/sys/fs/bpf"    || "$BB" mount --bind /sys/fs/bpf "$ROOT/sys/fs
 is_mounted "$ROOT/run"           || "$BB" mount -t tmpfs -o mode=0755,size=64m tmpfs "$ROOT/run"
 is_mounted "$ROOT/tmp"           || "$BB" mount -t tmpfs -o mode=1777,size=256m tmpfs "$ROOT/tmp"
 mkdir -p "$ROOT/run/lock" "$ROOT/run/sshd"
+chmod 0755 "$ROOT/run/sshd"
 
 if [ ! -s "$ROOT/etc/resolv.conf" ] || [ -L "$ROOT/etc/resolv.conf" ]; then
     rm -f "$ROOT/etc/resolv.conf"
