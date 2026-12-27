@@ -13,9 +13,11 @@ is_mounted() {
 }
 
 # Give chroot its own private root mountpoint (required by runc/containerd)
+# Remount with suid,dev so setuid binaries like sudo work for non-root users inside Ubuntu
 if ! is_mounted "$ROOT"; then
     "$BB" mount --bind "$ROOT" "$ROOT"
     "$BB" mount --make-private "$ROOT"
+    "$BB" mount -o remount,bind,suid,dev "$ROOT"
 fi
 
 mkdir -p "$ROOT/dev/pts" "$ROOT/proc" "$ROOT/sys" "$ROOT/run" "$ROOT/tmp" \
